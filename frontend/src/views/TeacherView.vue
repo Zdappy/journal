@@ -2,221 +2,210 @@
   <div class="teacher-dashboard">
     <h2>Панель учителя</h2>
 
-    <div v-if="isLoading" class="loading">Загрузка...</div>
+    <div class="card import-section">
+      <h4>Импорт оценок из Excel</h4>
+      <p class="hint">
+        Файл <code>.xlsx</code> должен содержать колонки:
+        <strong>фамилия, имя, класс, предмет, дата, тип работы, оценка</strong>.
+      </p>
+      <div class="file-upload">
+        <input type="file" accept=".xlsx, .xls" @change="handleFileUpload" ref="fileInput" />
+        <button @click="uploadFile" :disabled="!selectedFile || isUploading">
+          {{ isUploading ? 'Загрузка...' : 'Загрузить в журнал' }}
+        </button>
+      </div>
+      <p v-if="uploadMessage" :class="uploadStatus === 'error' ? 'text-red' : 'text-green'">
+        {{ uploadMessage }}
+      </p>
+    </div>
 
-    <div v-else>
-      <!-- Выбор назначения (Класс + Предмет) -->
-      <div class="controls">
-        <label>Выберите класс и предмет:</label>
-        <select v-model="selectedAssignmentId" @change="fetchStudents">
-          <option value="" disabled>-- Выберите назначение --</option>
-            <option v-for="assign in assignments" :key="assign.id" :value="assign.id">
-              {{ assign.school_class?.name || assign.schoolClass?.name || assign.class?.name || 'Класс' }} — {{ assign.subject?.name }}
-            </option>
-        </select>
-      </div>
+    <div class="card">
+      <h4>Справочник предметов</h4>
+      <form @submit.prevent="createSubject" class="inline-form">
+        <input v-model.trim="newSubjectName" placeholder="Название предмета (мин. 3 символа)" />
+        <input v-model.trim="newSubjectDesc" placeholder="Описание (необязательно)" />
+        <button type="submit">Добавить предмет</button>
+      </form>
+      <p v-if="subjectError" class="text-red">{{ subjectError }}</p>
+      <ul class="subject-list" v-if="subjects.length">
+        <li v-for="sub in subjects" :key="sub.id">
+          <span><strong>{{ sub.name }}</strong> — {{ sub.description || 'без описания' }}</span>
+          <button class="delete-btn" @click="deleteSubject(sub.id)">Удалить</button>
+        </li>
+      </ul>
+    </div>
 
-      <!-- Таблица с учениками (появляется, если выбрано назначение) -->
-      <div v-if="selectedAssignmentId && students.length > 0" class="journal-container">
-        <h3>Ученики класса</h3>
-        <table class="journal-table">
-          <thead>
-            <tr>
-              <th>ФИО Ученика</th>
-              <th>Действия (Выставить оценку)</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="student in students" :key="student.id">
-              <td>{{ student.user?.lastname }} {{ student.user?.firstname }}</td>
-              <td>
-                <div class="grade-form">
-                  <select v-model="gradeForms[student.id].value">
-                    <option value="" disabled>Оценка</option>
-                    <option v-for="n in 5" :key="n" :value="n">{{ n }}</option>
-                  </select>
-                  <select v-model="gradeForms[student.id].type">
-                    <option value="Ответ на уроке">Ответ на уроке</option>
-                    <option value="Домашнее задание">Домашнее задание</option>
-                    <option value="Контрольная работа">Контрольная работа</option>
-                    <option value="Проект">Проект</option>
-                  </select>
-                  <button @click="submitGrade(student.id)" :disabled="!isValidGrade(student.id)">
-                    Поставить
-                  </button>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      
-      <div v-else-if="selectedAssignmentId" class="empty-state">
-        В этом классе пока нет учеников.
-      </div>
+    <div class="card">
+      <h4>Мои классы и предметы</h4>
+      <div v-if="assignments.length === 0" class="empty">Назначений пока нет</div>
+      <ul v-else class="assignment-list">
+        <li v-for="assign in assignments" :key="assign.id">
+          <span>
+            <strong>{{ assign.school_class?.name || assign.schoolClass?.name || assign.class?.name || 'Класс' }}</strong>
+            — {{ assign.subject?.name }}
+          </span>
+          <button @click="openAssignment(assign.id)">Открыть журнал</button>
+        </li>
+      </ul>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, reactive } from 'vue';
+import { ref, onMounted } from 'vue';
+import { useRouter } from 'vue-router';
+import axios from 'axios';
 import api from '@/api/axios';
+import type { Assignment, Subject } from '@/types/api';
 
-const isLoading = ref(true);
-const assignments = ref<any[]>([]);
-const students = ref<any[]>([]);
-const selectedAssignmentId = ref<number | string>('');
+const router = useRouter();
+const assignments = ref<Assignment[]>([]);
+const subjects = ref<Subject[]>([]);
+const newSubjectName = ref('');
+const newSubjectDesc = ref('');
+const subjectError = ref('');
 
-// Объект для хранения введенных оценок для каждого ученика
-const gradeForms = reactive<Record<number, { value: number | string, type: string }>>({});
+const fileInput = ref<HTMLInputElement | null>(null);
+const selectedFile = ref<File | null>(null);
+const isUploading = ref(false);
+const uploadMessage = ref('');
+const uploadStatus = ref<'success' | 'error' | ''>('');
 
-// Получаем назначения (какие предметы и классы ведет учитель)
+const getErrorMessage = (err: unknown, fallback: string): string => {
+  if (axios.isAxiosError(err)) {
+    const msg = (err.response?.data as { message?: string | string[] } | undefined)?.message;
+    if (Array.isArray(msg)) return msg.join(', ');
+    if (typeof msg === 'string') return msg;
+  }
+  return fallback;
+};
+
 const fetchAssignments = async () => {
   try {
-    const response = await api.get('/assignments/my');
-    assignments.value = response.data;
-  } catch (error) {
-    console.error('Ошибка при загрузке назначений:', error);
+    const res = await api.get<Assignment[]>('/assignments/my');
+    assignments.value = res.data;
+  } catch (e: unknown) {
+    console.error('Ошибка загрузки назначений:', e);
+  }
+};
+
+const fetchSubjects = async () => {
+  try {
+    const res = await api.get<Subject[] | { items?: Subject[] }>('/subjects?limit=50');
+    subjects.value = Array.isArray(res.data) ? res.data : res.data.items || [];
+  } catch (e: unknown) {
+    console.error(e);
+  }
+};
+
+const createSubject = async () => {
+  subjectError.value = '';
+  if (newSubjectName.value.length < 3) {
+    subjectError.value = 'Название предмета должно содержать минимум 3 символа';
+    return;
+  }
+  try {
+    await api.post('/subjects', {
+      name: newSubjectName.value,
+      description: newSubjectDesc.value || undefined,
+    });
+    newSubjectName.value = '';
+    newSubjectDesc.value = '';
+    await fetchSubjects();
+  } catch (e: unknown) {
+    subjectError.value = getErrorMessage(e, 'Ошибка при создании предмета');
+  }
+};
+
+const deleteSubject = async (id: number) => {
+  try {
+    await api.delete(`/subjects/${id}`);
+    await fetchSubjects();
+  } catch (e: unknown) {
+    alert(getErrorMessage(e, 'Не удалось удалить предмет'));
+  }
+};
+
+const openAssignment = (id: number) => {
+  router.push({ name: 'teacher-assignment', params: { assignmentId: id } });
+};
+
+const handleFileUpload = (event: Event) => {
+  const target = event.target as HTMLInputElement;
+  const file = target.files?.[0];
+  uploadMessage.value = '';
+  if (!file) return;
+
+  if (file.size > 5 * 1024 * 1024) {
+    uploadStatus.value = 'error';
+    uploadMessage.value = 'Размер файла не должен превышать 5 МБ.';
+    selectedFile.value = null;
+    return;
+  }
+  if (!file.name.endsWith('.xlsx') && !file.name.endsWith('.xls')) {
+    uploadStatus.value = 'error';
+    uploadMessage.value = 'Неверный формат. Загрузите файл Excel (.xlsx, .xls).';
+    selectedFile.value = null;
+    return;
+  }
+  selectedFile.value = file;
+  uploadStatus.value = 'success';
+  uploadMessage.value = 'Файл выбран и готов к загрузке.';
+};
+
+const uploadFile = async () => {
+  if (!selectedFile.value) return;
+  isUploading.value = true;
+  uploadMessage.value = '';
+  const formData = new FormData();
+  formData.append('file', selectedFile.value);
+
+  try {
+    await api.post('/import/grades?academic_year=2026', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    uploadStatus.value = 'success';
+    uploadMessage.value = 'Оценки успешно импортированы!';
+    selectedFile.value = null;
+    if (fileInput.value) fileInput.value.value = '';
+  } catch (error: unknown) {
+    uploadStatus.value = 'error';
+    uploadMessage.value = getErrorMessage(error, 'Ошибка при загрузке файла.');
   } finally {
-    isLoading.value = false;
-  }
-};
-
-// Получаем список учеников при выборе назначения
-// Получаем список учеников при выборе назначения
-// Получаем список учеников при выборе назначения
-const fetchStudents = async () => {
-  const assignment = assignments.value.find(a => a.id === selectedAssignmentId.value);
-  if (!assignment) return;
-
-  try {
-    // Запрашиваем учеников конкретного класса
-    const response = await api.get(`/students?class_id=${assignment.class_id}`);
-    
-    // Бэкенд возвращает { items: [...] }, поэтому берем именно items
-    const studentsArray = response.data.items || [];
-    students.value = studentsArray;
-    
-    // Очищаем старые данные форм
-    Object.keys(gradeForms).forEach(key => delete gradeForms[Number(key)]);
-    
-    // Инициализируем формы для каждого ученика
-    studentsArray.forEach((student: any) => {
-      gradeForms[student.id] = { value: '', type: 'Ответ на уроке' };
-    });
-  } catch (error) {
-    console.error('Ошибка при загрузке учеников:', error);
-  }
-};
-
-// Валидация перед отправкой
-const isValidGrade = (studentId: number) => {
-  const val = Number(gradeForms[studentId]?.value);
-  return val >= 1 && val <= 5;
-};
-
-// Отправка оценки на сервер
-const submitGrade = async (studentId: number) => {
-  const form = gradeForms[studentId];
-  if (!isValidGrade(studentId)) return;
-
-  try {
-    await api.post('/grades', {
-      student_id: studentId,
-      assignment_id: Number(selectedAssignmentId.value),
-      value: Number(form.value),
-      lesson_date: new Date().toISOString().split('T')[0], // Сегодняшняя дата
-      grade_type: form.type,
-    });
-
-    alert('Оценка успешно выставлена!');
-    // Сбрасываем форму
-    gradeForms[studentId].value = '';
-  } catch (error: any) {
-    console.error(error);
-    alert(error.response?.data?.message || 'Ошибка при выставлении оценки');
+    isUploading.value = false;
   }
 };
 
 onMounted(() => {
   fetchAssignments();
+  fetchSubjects();
 });
 </script>
 
 <style scoped>
-.teacher-dashboard {
-  max-width: 1000px;
-  margin: 0 auto;
+.teacher-dashboard { max-width: 900px; margin: 0 auto; }
+.card { background: white; padding: 1.5rem; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.05); margin-bottom: 1.5rem; }
+.inline-form { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.75rem; }
+.inline-form input { padding: 0.5rem; border: 1px solid #d1d5db; border-radius: 4px; }
+.subject-list, .assignment-list { list-style: none; padding: 0; margin: 0; }
+.subject-list li, .assignment-list li {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 0.5rem 0; border-bottom: 1px solid #f1f5f9;
 }
-
-.controls {
-  background: white;
-  padding: 1.5rem;
-  border-radius: 8px;
-  box-shadow: 0 2px 4px rgba(0,0,0,0.05);
-  margin-bottom: 2rem;
-}
-
-select {
-  padding: 0.5rem;
-  font-size: 1rem;
-  border-radius: 4px;
-  border: 1px solid #ccc;
-  margin-left: 1rem;
-}
-
-.journal-container {
-  background: white;
-  padding: 1.5rem;
-  border-radius: 8px;
-  box-shadow: 0 4px 6px rgba(0,0,0,0.1);
-}
-
-.journal-table {
-  width: 100%;
-  border-collapse: collapse;
-  margin-top: 1rem;
-}
-
-.journal-table th, .journal-table td {
-  padding: 1rem;
-  text-align: left;
-  border-bottom: 1px solid #e5e7eb;
-}
-
-.journal-table th {
-  background-color: #f9fafb;
-  font-weight: 600;
-}
-
-.grade-form {
-  display: flex;
-  gap: 0.5rem;
-}
-
-.grade-form select {
-  margin-left: 0;
-  padding: 0.25rem;
+.delete-btn { background: #ef4444; color: white; border: none; padding: 0.25rem 0.75rem; border-radius: 4px; cursor: pointer; }
+button { background: #3b82f6; color: white; border: none; padding: 0.4rem 0.9rem; border-radius: 4px; cursor: pointer; }
+button:disabled { background: #d1d5db; cursor: not-allowed; }
+.text-green { color: #16a34a; font-size: 0.9rem; margin-top: 0.5rem; }
+.text-red { color: #dc2626; font-size: 0.9rem; margin-top: 0.5rem; }
+.empty { text-align: center; color: #94a3b8; padding: 1.5rem 0; }
+.hint {
+  margin: 0 0 0.75rem 0;
+  color: #64748b;
   font-size: 0.9rem;
 }
-
-button {
-  background-color: #3b82f6;
-  color: white;
-  border: none;
-  padding: 0.25rem 1rem;
-  border-radius: 4px;
-  cursor: pointer;
-}
-
-button:disabled {
-  background-color: #d1d5db;
-  cursor: not-allowed;
-}
-
-.empty-state {
-  text-align: center;
-  color: #6b7280;
-  margin-top: 2rem;
+.hint code {
+  background: #f1f5f9;
+  padding: 0.1rem 0.3rem;
+  border-radius: 3px;
 }
 </style>

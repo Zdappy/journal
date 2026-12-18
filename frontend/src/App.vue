@@ -1,6 +1,5 @@
 <template>
   <div class="app-wrapper">
-    <!-- Шапка показывается только если мы авторизованы -->
     <header v-if="authStore.isAuthenticated" class="navbar">
       <div class="logo">Журнал.ру</div>
       <div class="user-info">
@@ -10,16 +9,13 @@
       </div>
     </header>
 
-    <!-- Сюда роутер будет подставлять страницы -->
-    <main class="main-content">
+    <main class="main-content" :class="{ 'with-navbar': authStore.isAuthenticated }">
       <RouterView />
     </main>
   </div>
 </template>
 
 <script setup lang="ts">
-import { testMessage } from '@/test';
-console.log(testMessage);
 import { RouterView, useRouter } from 'vue-router';
 import { useAuthStore } from '@/stores/auth';
 
@@ -33,7 +29,6 @@ const handleLogout = () => {
 </script>
 
 <style>
-/* Глобальные стили */
 body {
   margin: 0;
   background-color: #f3f4f6;
@@ -41,9 +36,10 @@ body {
 }
 
 .app-wrapper {
+  min-height: 100vh;
+  height: 100vh;
   display: flex;
   flex-direction: column;
-  min-height: 100vh;
 }
 
 .navbar {
@@ -53,7 +49,8 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+  flex-shrink: 0;
 }
 
 .logo {
@@ -97,6 +94,14 @@ body {
 
 .main-content {
   flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.main-content.with-navbar {
   padding: 2rem;
+  display: block;
+  overflow-y: auto;
 }
 </style>
